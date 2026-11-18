@@ -1,3 +1,4 @@
+import jinja2
 import pytest
 
 from newa import RecipeConfig, render_template
@@ -19,6 +20,82 @@ def test_render_template_bad():
     with pytest.raises(Exception, match='Could not parse template'):
         render_template(
             "{% if %} {% ednif %}",
+            )
+
+
+def test_render_template_blocks_sandbox_escape():
+    """A classic Jinja sandbox-escape payload must not be rendered.
+
+    Untrusted values (e.g. RoG MR titles/labels, erratum summaries) are
+    interpolated into templates, so dunder-based escapes that reach
+    ``__class__``/``__subclasses__`` must raise instead of executing.
+    """
+    with pytest.raises(Exception, match='Could not render template'):
+        render_template(
+            "{{ ''.__class__.__mro__[1].__subclasses__() }}",
+            )
+
+
+def test_render_template_blocks_dunder_on_variable():
+    """Unsafe attribute access on a supplied variable must not leak the object.
+
+    The sandbox turns unsafe attribute access into an undefined value (which
+    renders empty) rather than exposing the real ``__class__``, so the escape
+    chain cannot be bootstrapped from an untrusted variable.
+    """
+    rendered = render_template(
+        "{{ LABEL.__class__ }}",
+        LABEL="untrusted-label",
+        )
+
+    assert rendered == ""
+    assert 'class' not in rendered
+
+    # And attempting to walk the chain to reach subclasses raises.
+    with pytest.raises(Exception, match='Could not render template'):
+        render_template(
+            "{{ LABEL.__class__.__mro__[1].__subclasses__() }}",
+            LABEL="untrusted-label",
+            )
+
+
+def test_render_template_allows_normal_string_operations():
+    """Normal, legitimate template operations must still work under the sandbox."""
+    rendered = render_template(
+        "{{ ROG_LABELS | join(',') }} {{ NAME.replace('-', '_') }}",
+        ROG_LABELS=['bugfix', 'needs-testing'],
+        NAME="x86-64",
+        )
+
+    assert rendered == "bugfix,needs-testing x86_64"
+
+
+def test_render_template_blocks_mutating_method():
+    """A crafted value must not mutate exposed model data during rendering.
+
+    With the immutable sandbox, a label like ``{{ ROG_LABELS.clear() }}``
+    re-parsed on a recursive pass must raise rather than emptying the list
+    that later template consumers rely on.
+    """
+    labels = ['bugfix', 'needs-testing']
+
+    with pytest.raises(Exception, match='Could not render template'):
+        render_template(
+            "{{ ROG_LABELS.clear() }}",
+            ROG_LABELS=labels,
+            )
+
+    # The list must be untouched.
+    assert labels == ['bugfix', 'needs-testing']
+
+
+def test_render_template_rejects_non_sandboxed_environment():
+    """A caller-supplied plain environment must not bypass the sandbox."""
+    with pytest.raises(Exception, match='requires a sandboxed Jinja environment'):
+        render_template(
+            "{{ LABEL }}",
+            environment=jinja2.Environment(),
+            LABEL="value",
             )
 
 

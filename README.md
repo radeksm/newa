@@ -1062,6 +1062,27 @@ when: ERRATUM.release is not match("RHEL-9.7.0")
 #
 ```
 
+#### Compose attributes
+
+Besides the `id` attribute, the `COMPOSE` object provides two computed attributes, `prev_major` and `prev_minor`, holding the compose id of the previous major and minor release. They are derived from the current compose id on the fly (and therefore are not stored in the event state files) and can be used in `when` conditions and Jinja templates of both issue-config and recipe files:
+
+| Current compose id                  | `COMPOSE.prev_major`   | `COMPOSE.prev_minor`  |
+| ----------------------------------- | ---------------------- | --------------------- |
+| `RHEL-8.10.0-updates-20250811.3`    | `RHEL-7-LatestUpdated` | `RHEL-8.9.0-Nightly`  |
+| `RHEL-9.0.0-Nightly`                | `RHEL-8-Nightly`       | `_undefined_`         |
+| `RHEL-9.7.0-Nightly`                | `RHEL-8-Nightly`       | `RHEL-9.6.0-Nightly`  |
+| `RHEL-10.0-Nightly`                 | `RHEL-9-Nightly`       | `_undefined_`         |
+| `RHEL-10.1-Nightly`                 | `RHEL-9-Nightly`       | `RHEL-10.0-Nightly`   |
+| `Fedora-42-Updated`                 | `Fedora-41-Updated`    | `_undefined_`         |
+
+If there is no previous release (e.g. there is no previous minor for a `X.0` compose), or the compose id does not match any known pattern, the `_undefined_` value is returned instead:
+
+```yaml
+# Using the previous release compose in an environment variable
+- environment:
+    PREV_MINOR_COMPOSE: "{{ COMPOSE.prev_minor }}"
+```
+
 ## Quick demo
 
 Make sure you have your `$HOME/.newa` configuration file defined prior running this file.
@@ -1832,9 +1853,16 @@ request:
 
 By default, tests are scheduled for all relevant architectures. This option can be used to limit scheduling to a particular architecture. This option can be used multiple times.
 
-Example:
+An architecture prefixed with `!` is *excluded* instead (quote the value, e.g. `--arch '!s390x'`, so that interactive shells do not interpret `!`). When only exclusions are given, scheduling starts from the full set of relevant architectures and removes the excluded ones; when inclusions are given, they act as an allow-list that exclusions are then removed from.
+
+Example (limit to two architectures):
 ```
 $ newa event --compose CentOS-Stream-9 job-recipe path/to/recipe.yaml schedule --arch x86_64 --arch aarch64 execute report
+```
+
+Example (schedule all relevant architectures except s390x):
+```
+$ newa event --compose CentOS-Stream-9 job-recipe path/to/recipe.yaml schedule --arch '!s390x' execute report
 ```
 
 #### Option `--fixture`
@@ -2136,6 +2164,24 @@ Unlike `--restart-request`, this option does not imply `--continue` and works on
 Example:
 ```
 newa --prev-state-dir schedule execute --request REQ-1.2.1 report
+```
+
+#### Option `--arch`
+
+This option restricts execution to scheduled requests targeting the given architecture. All other scheduled requests are skipped. This option can be used multiple times.
+
+An architecture prefixed with `!` is *excluded* instead (e.g. `--arch '!x86_64'` executes every scheduled architecture but x86_64). Quote the value so that interactive shells do not interpret `!`. When only exclusions are given, all scheduled architectures except the excluded ones are executed; when inclusions are given, they act as an allow-list that exclusions are then removed from.
+
+Crucially, the ReportPortal launch (and the related Jira/Errata bookkeeping) is still prepared for **all** scheduled architectures, not just the one being executed. This means you can schedule multiple architectures at once and then execute them in separate passes while still having all results merged into a single ReportPortal launch and results table. Use `--continue` on the follow-up passes so `newa` reuses the existing launch.
+
+The `report` subcommand lists every scheduled request, so requests that have been scheduled but not yet executed (e.g. the architecture executed in a later pass) appear in the Jira results table as placeholder rows with a `not executed` state. While any such request is still pending, the issue is not transitioned to its "passed"/"processed" state.
+
+Example (schedule both architectures, execute x86_64 now and aarch64 later, merged in one launch):
+```
+$ newa event --compose CentOS-Stream-9 jira --job-recipe path/to/recipe.yaml schedule execute --arch x86_64 report
+Using --state-dir /var/tmp/newa/run-123
+...
+$ newa --state-dir /var/tmp/newa/run-123 execute --continue --arch aarch64 report
 ```
 
 #### Option `--rp-purge`, `-X`
